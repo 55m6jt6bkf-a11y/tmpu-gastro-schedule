@@ -179,13 +179,13 @@
     const COLLECTION_NAME = 'schedules'; 
     const APP_ID = 'gastro-schedule';
 
-    const ALLOWED_ONCALL_ROLES = ['EGD①', 'EGD②', 'EGD③', 'EUS', 'CS①', 'CS②', '午後CS', '専攻医AUS', 'back up', '上部EUS'];
+    const ALLOWED_ONCALL_ROLES = ['EGD①', 'EGD①(さばき)', 'EGD②', 'EGD③', 'EUS', 'CS①', 'CS②', '午後CS', '専攻医AUS', 'back up', '上部EUS'];
 
     // 新旧すべての役割名を網羅
     const MASTER_ROLE_ORDER = [
       '休暇者',
       '新患①', '新患②', '新患③', '新患④', '再診(片山)',
-      'EGD①', 'EGD②', 'EGD③',
+      'EGD①', 'EGD①(さばき)', 'EGD②', 'EGD③',
       'EUS', '上部EUS',
       'CS①', 'CS②', '透視CS', '午後CS',
       '専攻医AUS',
@@ -364,6 +364,22 @@
     };
     const getWeekOfMonthIndex = (date) => Math.floor((date.getDate() - 1) / 7);
 
+    // 2026年12月14日以降: EGD①とEGD②の担当者を入れ替え、EGD①の名称を「EGD①(さばき)」に変更するヘルパー
+    const applyDec11EgdSwap = (dayRoles) => {
+      const cloned = JSON.parse(JSON.stringify(dayRoles));
+      const egd1 = cloned.find(item => item.role === 'EGD①');
+      const egd2 = cloned.find(item => item.role === 'EGD②');
+      if (egd1 && egd2) {
+        const tempStaff = egd1.staff;
+        egd1.staff = egd2.staff;
+        egd2.staff = tempStaff;
+      }
+      if (egd1) {
+        egd1.role = 'EGD①(さばき)';
+      }
+      return cloned;
+    };
+
     // 日付に応じてパターンを切り替えてデフォルトを生成
     const generateDefaultSchedules = () => {
       const result = {};
@@ -375,13 +391,13 @@
           const weekIndex = getWeekOfMonthIndex(d);
           const dayIndex = d.getDay() - 1;
           if (dayIndex >= 0 && dayIndex <= 4 && weekIndex >= 0 && weekIndex <= 4) {
-             if (d < splitDate) {
-               // 12月31日までは10月からのパターン
-               result[dateStr] = JSON.parse(JSON.stringify(monthlyPatternsFromOct[weekIndex][dayIndex]));
-             } else {
-               // 2027年1月1日以降は新しいパターン
-               result[dateStr] = JSON.parse(JSON.stringify(monthlyPatternsFromJan2027[weekIndex][dayIndex]));
-             }
+             const basePattern = d < splitDate
+               ? monthlyPatternsFromOct[weekIndex][dayIndex]
+               : monthlyPatternsFromJan2027[weekIndex][dayIndex];
+             // 2026-12-14以降はEGD①とEGD②を入れ替え、EGD①をEGD①(さばき)へ変更
+             result[dateStr] = dateStr >= '2026-12-14'
+               ? applyDec11EgdSwap(basePattern)
+               : JSON.parse(JSON.stringify(basePattern));
           }
         });
       });
@@ -762,8 +778,14 @@
             (snapshot) => {
               if (snapshot.exists()) {
                 const data = snapshot.data();
-                const parsedStaffData = JSON.parse(data.staffData);
-                setSchedules(prev => ({ ...prev, [dateKey]: parsedStaffData }));
+                if (data.staffData) {
+                  let parsedStaffData = JSON.parse(data.staffData);
+                  // 2026-12-14以降で旧形式（EGD①のまま）で保存されているデータも自動変換
+                  if (dateKey >= '2026-12-14' && parsedStaffData.some(item => item.role === 'EGD①') && !parsedStaffData.some(item => item.role === 'EGD①(さばき)')) {
+                    parsedStaffData = applyDec11EgdSwap(parsedStaffData);
+                  }
+                  setSchedules(prev => ({ ...prev, [dateKey]: parsedStaffData }));
+                }
                 setHolidays(prev => ({ ...prev, [dateKey]: data.isHoliday !== undefined ? data.isHoliday : defaultHolidays[dateKey] }));
                 setOnCalls(prev => ({ ...prev, [dateKey]: data.onCallData || { first: '', second: '' } }));
                 setNotices(prev => ({ ...prev, [dateKey]: data.notice || '' }));
@@ -1215,7 +1237,8 @@
             }
           }
 
-          if (item.role === 'EGD②' && [2, 3, 4].includes(curDOW)) {
+          const kenshinRole = dateStr >= '2026-12-14' ? 'EGD①(さばき)' : 'EGD②';
+          if (item.role === kenshinRole && [2, 3, 4].includes(curDOW)) {
             const invalidNames = currentBoothNames.filter(n => !VALID_EGD2_STAFF.includes(n));
             if (invalidNames.length > 0) {
               alerts.push(`[${item.role}] 検診登録医外(${invalidNames.join(', ')})`);
@@ -1421,7 +1444,7 @@
         if (new Date(targetDateStr) < splitDate) {
            setEditingPatternData(JSON.parse(JSON.stringify(monthlyPatternsFromOct[patternWeek][patternDay])));
         } else {
-           setEditingPatternData(JSON.parse(JSON.stringify(monthlyPatternsFromJan2027[patternWeek][patternDay])));
+           setEditingPatternData(applyDec11EgdSwap(monthlyPatternsFromJan2027[patternWeek][patternDay]));
         }
       }, [showPatternModal, patternMonth, patternWeek, patternDay, customDefaultPatterns]);
 
@@ -1491,7 +1514,9 @@
               if (sourceData && sourceData[key] && sourceData[key] !== "RESET") {
                  updateData[key] = sourceData[key];
               } else {
-                 const basePattern = isSourceOld ? monthlyPatternsFromOct[w][d] : monthlyPatternsFromJan2027[w][d];
+                 const basePattern = isSourceOld
+                   ? monthlyPatternsFromOct[w][d]
+                   : applyDec11EgdSwap(monthlyPatternsFromJan2027[w][d]);
                  updateData[key] = JSON.stringify(basePattern);
               }
             }
@@ -2099,7 +2124,8 @@
           }
           if (conflictLeaves.length > 0) return true;
           if (doubleBookingConflicts[localIndex] && doubleBookingConflicts[localIndex].length > 0) return true;
-          if (item.role === 'EGD②' && [2, 3, 4].includes(currentDayOfWeek)) {
+          const kenshinRole = selectedDate >= '2026-12-14' ? 'EGD①(さばき)' : 'EGD②';
+          if (item.role === kenshinRole && [2, 3, 4].includes(currentDayOfWeek)) {
             const names = currentStaff.split(/[\s,、・]+|or/).map(n => getPureName(n)).filter(n => n.length > 0 && n !== 'なし' && !/^[✕☓×✗xX]+$/.test(n));
             if (names.some(n => !VALID_EGD2_STAFF.includes(n))) return true;
           }
@@ -2157,7 +2183,8 @@
                 msgs.push('重複');
               }
 
-              if (item.role === 'EGD②' && [2, 3, 4].includes(curDOW)) {
+              const kenshinRole = d >= '2026-12-14' ? 'EGD①(さばき)' : 'EGD②';
+              if (item.role === kenshinRole && [2, 3, 4].includes(curDOW)) {
                 const invalidNames = currentBoothNames.filter(n => !VALID_EGD2_STAFF.includes(n));
                 if (invalidNames.length > 0) {
                   hasError = true;
@@ -2859,7 +2886,8 @@
                         const hasDoubleBooking = doubleBookings && doubleBookings.length > 0;
                         
                         let egd2Error = null;
-                        if (item.role === 'EGD②' && [2, 3, 4].includes(currentDayOfWeek) && currentStaff) {
+                        const kenshinRole = selectedDate >= '2026-12-14' ? 'EGD①(さばき)' : 'EGD②';
+                        if (item.role === kenshinRole && [2, 3, 4].includes(currentDayOfWeek) && currentStaff) {
                           const names = currentStaff.split(/[\s,、・]+|or/).map(n => getPureName(n)).filter(n => n.length > 0 && n !== 'なし' && !/^[✕☓×✗xX]+$/.test(n));
                           const invalidNames = names.filter(n => !VALID_EGD2_STAFF.includes(n));
                           if (invalidNames.length > 0) {
